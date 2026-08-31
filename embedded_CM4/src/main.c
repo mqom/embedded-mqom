@@ -15,6 +15,9 @@
 #define _USART_ISR_RXNE USART_ISR_RXNE
 #define _USART_ISR_TXE USART_ISR_TXE
 #define _USART_ISR(a) USART_ISR(a)
+#elif defined(QEMU_MPS2)
+/* Unused on this board: _write()/_read() below talk to the CMSDK UART
+ * directly instead of through these status-register macros. */
 #else
 #error "Unsupported board"
 #endif
@@ -22,12 +25,21 @@
 #define STRINGIFY(x) #x
 #define TOSTRING(x) STRINGIFY(x)
 
+#if defined(QEMU_MPS2)
+extern void cmsdk_uart_send_blocking(uint32_t usart, uint8_t c);
+extern uint8_t cmsdk_uart_recv_blocking(uint32_t usart);
+#endif
+
 // Wire the printf and scanf functions to the USART methods
 int _write(int iFileHandle, char *pcBuffer, int iLength)
 {
 	int i;
 	for(i = 0; i < iLength; i++){
+#if defined(QEMU_MPS2)
+		cmsdk_uart_send_blocking(SERIAL_USART, (uint8_t)pcBuffer[i]);
+#else
 		usart_send_blocking(SERIAL_USART, pcBuffer[i]);
+#endif
 	}
 	return 0;
 }
@@ -36,7 +48,11 @@ int _read(int iFileHandle, char *pcBuffer, int iLength)
 {
 	int i;
 	for(i = 0; i < iLength; i++){
+#if defined(QEMU_MPS2)
+		pcBuffer[i] = (char)cmsdk_uart_recv_blocking(SERIAL_USART);
+#else
 		pcBuffer[i] = usart_recv_blocking(SERIAL_USART);
+#endif
 	}
 	return iLength;
 }

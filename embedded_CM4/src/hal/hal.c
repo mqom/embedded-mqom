@@ -46,7 +46,10 @@ const struct rcc_clock_scale benchmarkclock = {
   .apb1_frequency = 21000000,
   .apb2_frequency = 21000000,
 };
-#elif defined(STM32L4R5ZI) 
+#elif defined(QEMU_MPS2_BOARD)
+/* MPS2 has no RCC/PLL to configure: clock_setup() below is a no-op for
+ * this board, so there is no benchmarkclock table to define. */
+#elif defined(STM32L4R5ZI)
 /* Patched function for newer PLL not yet supported by opencm3 */
 void _rcc_set_main_pll(uint32_t source, uint32_t pllm, uint32_t plln, uint32_t pllp,
                        uint32_t pllq, uint32_t pllr)
@@ -62,11 +65,48 @@ void _rcc_set_main_pll(uint32_t source, uint32_t pllm, uint32_t plln, uint32_t p
 #error "Unsupported board"
 #endif
 
+#if defined(QEMU_MPS2_BOARD)
+/* Minimal polling driver for the CMSDK APB UART modelled by QEMU's
+ * mps2-an386 machine (ARM CMSDK Technical Reference Manual). UART0 is the
+ * conventional stdio UART for MPS2 FPGA images. Only DATA/STATE/CTRL are
+ * needed for blocking TX/RX; no libopencm3 support exists for this
+ * peripheral, so it is driven directly by register offset here. */
+#define CMSDK_UART0_BASE   0x40004000u
+#define CMSDK_UART_DATA    (*(volatile uint32_t *)(CMSDK_UART0_BASE + 0x00))
+#define CMSDK_UART_STATE   (*(volatile uint32_t *)(CMSDK_UART0_BASE + 0x04))
+#define CMSDK_UART_CTRL    (*(volatile uint32_t *)(CMSDK_UART0_BASE + 0x08))
+#define CMSDK_UART_BAUDDIV (*(volatile uint32_t *)(CMSDK_UART0_BASE + 0x10))
+#define CMSDK_UART_STATE_TXFULL (1u << 0)
+#define CMSDK_UART_STATE_RXFULL (1u << 1)
+#define CMSDK_UART_CTRL_TXEN    (1u << 0)
+#define CMSDK_UART_CTRL_RXEN    (1u << 1)
+
+void cmsdk_uart_send_blocking(uint32_t usart, uint8_t c)
+{
+	(void)usart;
+	while (CMSDK_UART_STATE & CMSDK_UART_STATE_TXFULL) { }
+	CMSDK_UART_DATA = c;
+}
+
+uint8_t cmsdk_uart_recv_blocking(uint32_t usart)
+{
+	(void)usart;
+	while (!(CMSDK_UART_STATE & CMSDK_UART_STATE_RXFULL)) { }
+	return (uint8_t)CMSDK_UART_DATA;
+}
+#endif /* QEMU_MPS2_BOARD */
+
 uint32_t _clock_freq;
 
 static void clock_setup(enum clock_mode clock)
-{   
-#if defined(DISCOVERY_BOARD)
+{
+#if defined(QEMU_MPS2_BOARD)
+  /* No RCC/PLL on MPS2: the FPGA image's nominal system clock is fixed
+   * (ARM convention: 25 MHz for AN386). Only used below to feed
+   * systick_set_frequency() with a sane (non-zero) value. */
+  (void)clock;
+  _clock_freq = 25000000;
+#elif defined(DISCOVERY_BOARD)
   switch(clock) {
   case CLOCK_BENCHMARK:
     rcc_clock_setup_pll(&benchmarkclock);
@@ -161,7 +201,12 @@ static void clock_setup(enum clock_mode clock)
 
 void usart_setup(void)
 {
-#if defined(DISCOVERY_BOARD)
+#if defined(QEMU_MPS2_BOARD)
+  /* BAUDDIV must be >= 16; the exact value only matters for a real UART
+   * timing budget, which QEMU's CMSDK UART model does not enforce. */
+  CMSDK_UART_BAUDDIV = 16;
+  CMSDK_UART_CTRL = CMSDK_UART_CTRL_TXEN | CMSDK_UART_CTRL_RXEN;
+#elif defined(DISCOVERY_BOARD)
   rcc_periph_clock_enable(RCC_GPIOA);
   rcc_periph_clock_enable(RCC_USART2);
 #elif defined(LEIA_BOARD)
@@ -206,13 +251,15 @@ void usart_setup(void)
 
 void trigger_setup(void)
 {
-#if !defined(LEIA_BOARD)
+#if !defined(LEIA_BOARD) && !defined(QEMU_MPS2_BOARD)
   // For both the Discovery and Nucleo board, the trig is on PA1
   // NOTE: on the Nucleo board, PA1 is on connector CN10, connector 11 (A8),
   // i.e. the 6th connector on the left column of CN10 from up to bottom
   rcc_periph_clock_enable(RCC_GPIOA);
   gpio_mode_setup(GPIOA, GPIO_MODE_OUTPUT, GPIO_PUPD_NONE, GPIO1);
 #endif
+  /* QEMU_MPS2_BOARD: no scope/logic-analyzer trigger pin needed under
+   * emulation; trigger_set()/trigger_clear() below are no-ops for it. */
 }
 
 void led_setup(void)
@@ -228,6 +275,8 @@ void led_setup(void)
   // For the Nucleo board, we use the PB7 blue led
   rcc_periph_clock_enable(RCC_GPIOB);
   gpio_mode_setup(GPIOB, GPIO_MODE_OUTPUT, GPIO_PUPD_NONE, GPIO7);
+#elif defined(QEMU_MPS2_BOARD)
+  /* No LED needed for headless emulation. */
 #else
 #error "Unkown board"
 #endif
@@ -241,6 +290,8 @@ void led_set(void)
   gpio_set(GPIOC, GPIO5);
 #elif defined(NUCLEO_L4R5_BOARD)
   gpio_set(GPIOB, GPIO7);
+#elif defined(QEMU_MPS2_BOARD)
+  /* no-op */
 #else
 #error "Unkown board"
 #endif
@@ -254,6 +305,8 @@ void led_clear(void)
   gpio_clear(GPIOC, GPIO5);
 #elif defined(NUCLEO_L4R5_BOARD)
   gpio_clear(GPIOB, GPIO7);
+#elif defined(QEMU_MPS2_BOARD)
+  /* no-op */
 #else
 #error "Unkown board"
 #endif
@@ -267,6 +320,8 @@ void led_toggle(void)
   gpio_toggle(GPIOC, GPIO5);
 #elif defined(NUCLEO_L4R5_BOARD)
   gpio_toggle(GPIOB, GPIO7);
+#elif defined(QEMU_MPS2_BOARD)
+  /* no-op */
 #else
 #error "Unkown board"
 #endif
@@ -275,14 +330,14 @@ void led_toggle(void)
 
 void trigger_set(void)
 {
-#if !defined(LEIA_BOARD)
+#if !defined(LEIA_BOARD) && !defined(QEMU_MPS2_BOARD)
   gpio_set(GPIOA, GPIO1);
 #endif
 }
 
 void trigger_clear(void)
 {
-#if !defined(LEIA_BOARD)
+#if !defined(LEIA_BOARD) && !defined(QEMU_MPS2_BOARD)
   gpio_clear(GPIOA, GPIO1);
 #endif
 }
@@ -292,7 +347,13 @@ volatile bool setup_ok = false;
 void systick_setup(void)
 {
   // Set systick frequency to 100 Hz
+#if defined(QEMU_MPS2_BOARD)
+  /* No rcc_ahb_frequency on MPS2 (no RCC): feed the nominal clock set in
+   * clock_setup() instead. */
+  systick_set_frequency(100, _clock_freq);
+#else
   systick_set_frequency(100, rcc_ahb_frequency);
+#endif
   systick_interrupt_enable();
   systick_counter_enable();
   // Enable the cycle counter
@@ -302,21 +363,25 @@ void systick_setup(void)
 }
 
 
-// "Freeze" the cycle counting to avoid counting extra cycles
-#include <libopencm3/cm3/scs.h>
-#include <libopencm3/cm3/dwt.h>
-void hal_pause_cycles(void)
-{
-	DWT_CTRL &= ~DWT_CTRL_CYCCNTENA;
-}
-void hal_unpause_cycles(void)
-{
-	DWT_CTRL |= DWT_CTRL_CYCCNTENA;
-}
-
 static volatile uint64_t last_dwt_sampling = 0;
 static volatile uint64_t global_cycles_counter = 0;
 static volatile uint64_t global_systick_counter = 0;
+
+// "Freeze" the cycle counting to avoid counting extra cycles
+#include <libopencm3/cm3/scs.h>
+#include <libopencm3/cm3/dwt.h>
+static uint32_t saved_cycles_counter = 0;
+static uint8_t cycles_paused = 0;
+void hal_pause_cycles(void)
+{
+	saved_cycles_counter = DWT_CYCCNT;
+	cycles_paused = 1;
+}
+void hal_unpause_cycles(void)
+{
+	DWT_CYCCNT = saved_cycles_counter;
+	cycles_paused = 0;
+}
 
 static volatile uint8_t mutex = 0;
 
@@ -379,6 +444,9 @@ void enable_interrupts(void);
 
 static void update_cycles(void)
 {
+	if(cycles_paused){
+		return;
+	}
 	disable_interrupts();
 
 	if(!mutex_acquire_asm(&mutex)){
@@ -405,7 +473,9 @@ static void update_cycles(void)
 void sys_tick_handler(void)
 {
 	update_cycles();
-	global_systick_counter++;
+	if(!cycles_paused){
+		global_systick_counter++;
+	}
 }
 
 uint64_t hal_get_cycles(void)
@@ -557,6 +627,32 @@ void enable_interrupts(void)
 	asm volatile ("cpsie i" : : : "memory");
 }
 
+#if defined(QEMU_MPS2_BOARD)
+void rng_setup(void)
+{
+  /* No RNG peripheral on MPS2: nothing to enable. */
+}
+
+/* MPS2 has no hardware RNG. This xorshift32 fallback is NOT cryptographically
+ * secure; it exists only so hw_trng_get_random() has a working implementation
+ * for QEMU functional testing. The embedded KAT self-test path does not use
+ * it (it seeds its DRBG from fixed KAT vectors via the weak randombytes()
+ * override), so this is not on the path that is actually being validated. */
+int hw_trng_get_random(unsigned char *buf, uint32_t len)
+{
+  static uint32_t state = 0xA5A5A5A5u;
+  uint32_t i;
+
+  for (i = 0; i < len; i++) {
+    state ^= state << 13;
+    state ^= state >> 17;
+    state ^= state << 5;
+    buf[i] = (unsigned char)(state & 0xffu);
+  }
+
+  return 0;
+}
+#else
 void rng_setup(void)
 {
   // Enable the RNG
@@ -605,6 +701,7 @@ int hw_trng_get_random(unsigned char *buf, uint32_t len)
 out:
   return 0;
 }
+#endif /* QEMU_MPS2_BOARD */
 
 void hal_sleep(uint32_t t)
 {

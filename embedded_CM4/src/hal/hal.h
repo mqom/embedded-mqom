@@ -18,12 +18,17 @@
 #include <libopencm3/cm3/dwt.h>
 #include <libopencm3/cm3/nvic.h>
 #include <libopencm3/cm3/systick.h>
+/* QEMU_MPS2 is not an ST chip: it has no RCC/GPIO/USART/FLASH/RNG/PWR
+ * peripherals, so none of the libopencm3 STM32 headers apply. hal.c drives
+ * the CMSDK UART directly instead of through libopencm3/stm32/usart.h. */
+#if !defined(QEMU_MPS2)
 #include <libopencm3/stm32/rcc.h>
 #include <libopencm3/stm32/gpio.h>
 #include <libopencm3/stm32/usart.h>
 #include <libopencm3/stm32/flash.h>
 #include <libopencm3/stm32/rng.h>
 #include <libopencm3/stm32/pwr.h>
+#endif
 
 #if defined(STM32F407VG)
 #define SERIAL_GPIO GPIOA
@@ -43,6 +48,12 @@
 #define LEIA_BOARD
 // Include crypto for AES
 #include <libopencm3/stm32/crypto.h>
+#elif defined(QEMU_MPS2)
+#define QEMU_MPS2_BOARD
+/* Placeholder: only reachable if a caller forgets -DNO_EMBEDDED_GO_CHAR
+ * (see main.c); the qemu_mps2 Makefile board always defines it, so the
+ * real CMSDK UART reader in hal.c is never bypassed for this value. */
+#define SERIAL_USART 0
 #else
 #error "Unsupported board"
 #endif

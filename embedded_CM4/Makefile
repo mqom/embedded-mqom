@@ -43,6 +43,33 @@ LIBS = libopencm3/lib/libopencm3_stm32l4.a
 LIBS_BUILD_CMD = cd libopencm3 && make FP_FLAGS="$(FLOAT_FLAGS)" TARGETS='stm32/l4'
 BOARD_OCD_CFG=boards/nucleol4r5zi.cfg
 endif
+####### QEMU (mps2-an386 machine, Cortex-M4) - emulation-only, not real hardware
+ifeq ($(BOARD), qemu_mps2)
+OTHER_OPT = "-D__weak=__attribute__((weak))" "-D__packed=__attribute__((__packed__))"
+CPU = -mthumb -mcpu=$(MCU) $(FLOAT_FLAGS)
+SYSTEM = arm-none-eabi
+CFLAGS  = $(CPU) $(OTHER_OPT) -DCURRENT_BOARD="qemu_mps2" -Wall -fno-common -fno-strict-aliasing -Os $(INCLUDES) -g -Wfatal-errors -g -fdata-sections -ffunction-sections
+BOARD_SET=1
+# NO_EMBEDDED_GO_CHAR is mandatory here: there is no interactive terminal to
+# press 'g' on in an automated QEMU run (see src/main.c's setup()).
+CFLAGS += -DQEMU_MPS2 -DNO_EMBEDDED_GO_CHAR -Ilibopencm3/include/ -Isrc/hal
+LDSCRIPT += boards/qemu_mps2an386.ld
+LDFLAGS += -Wl,--gc-sections,-Map=main.map,-cref -T $(LDSCRIPT) $(CPU)
+# Reused only for its chip-agnostic Cortex-M core code (cm3/dwt.c, nvic.c,
+# systick.c, scb.c, vector.c, assert.c, sync.c) - none of the STM32
+# peripheral drivers in this archive (rcc/gpio/usart/...) are referenced
+# by the QEMU_MPS2 branch of hal.c, so pulling in the F4 build is harmless.
+LIBS = libopencm3/lib/libopencm3_stm32f4.a
+LIBS_BUILD_CMD = cd libopencm3 && make FP_FLAGS="$(FLOAT_FLAGS)" TARGETS='stm32/f4'
+BOARD_OCD_CFG=
+# QEMU binary/machine for this board - see the generic "QEMU emulation"
+# section below for how these get consumed. A future emulated board on a
+# different architecture (e.g. RISC-V) only needs to set its own QEMU_BIN
+# (e.g. qemu-system-riscv32) and QEMU_MACHINE_DEFAULT here; nothing in the
+# generic section has to change.
+QEMU_BIN = qemu-system-arm
+QEMU_MACHINE_DEFAULT = mps2-an386
+endif
 ####### LEIA F437
 ifeq ($(BOARD), leia)
 OTHER_OPT = "-D__weak=__attribute__((weak))" "-D__packed=__attribute__((__packed__))"
@@ -61,7 +88,9 @@ endif
 ifneq ($(BOARD), stm32discovery)
   ifneq ($(BOARD), nucleol4r5zi)
     ifneq ($(BOARD), leia)
-      $(error Error, board $(BOARD) is not known ... Please select between nucleol4r5zi and stm32discovery!)
+      ifneq ($(BOARD), qemu_mps2)
+        $(error Error, board $(BOARD) is not known ... Please select between nucleol4r5zi, stm32discovery, leia and qemu_mps2!)
+      endif
     endif
   endif
 endif
@@ -88,7 +117,6 @@ endif
 
 CFLAGS += $(EXTRA_CFLAGS)
 
-LIBS += -lm
 # Add user defined external libs
 LIBS += $(USER_LIBS)
 
@@ -156,6 +184,37 @@ reset:
 
 flash: main.bin
 	$(STFLASH) --reset write main.bin 0x08000000
+
+# Emulation (only meaningful for a QEMU-capable board, e.g. BOARD=qemu_mps2:
+# main.elf built for a real board targets memory maps/peripherals no
+# emulator provides, so it will not boot). QEMU_BIN and QEMU_MACHINE_DEFAULT
+# are set per board above (empty for real-hardware-only boards) - this is
+# the only place that stays generic across architectures, so adding a new
+# emulated board (ARM or otherwise) never requires touching this section.
+#
+# Default: UART goes straight to the current terminal (Ctrl-A X or Ctrl-C
+# to quit, since the firmware never exits on its own).
+# Pass QEMU_LOG=path/to/file.log to instead redirect the UART to a file and
+# print it once QEMU stops - useful for CI/scripted runs, or if the current
+# terminal misbehaves with -nographic's raw-mode switch (e.g. not a real
+# TTY); wrapped in QEMU_TIMEOUT since the firmware never exits by itself.
+QEMU ?= $(QEMU_BIN)
+QEMU_MACHINE ?= $(QEMU_MACHINE_DEFAULT)
+QEMU_TIMEOUT ?= 120
+qemu: main.elf
+ifeq ($(QEMU_BIN),)
+	@echo "[-] Error: BOARD=$(BOARD) has no QEMU emulation support (real hardware only)."
+	@false
+else
+ifdef QEMU_LOG
+	@rm -f $(QEMU_LOG)
+	-timeout -s KILL $(QEMU_TIMEOUT) $(QEMU) -M $(QEMU_MACHINE) -kernel main.elf -display none -monitor none \
+		-chardev file,id=uartlog,path=$(QEMU_LOG) -serial chardev:uartlog
+	@cat $(QEMU_LOG)
+else
+	$(QEMU) -M $(QEMU_MACHINE) -kernel main.elf -nographic -monitor none
+endif
+endif
 
 clean:
 	@rm -f $(OBJS) main.elf main.bin main.list main.map
