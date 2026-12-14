@@ -100,10 +100,18 @@ static int hw_aes128_enc_x8(const rijndael_ctx_aes128 *ctx1, const rijndael_ctx_
 /****** AES-128 encryption override *****/
 /* "Dummy" context for hardware acceleration */
 /***/
+/* NOTE: see the context lifecycle contract in mqom-v3's rijndael/rijndael_external.c:
+ * contexts start zeroed (opaque == NULL), may be re-keyed while live (the key buffer
+ * is then reused), and may be shallow copied (enc_uninit_ctx() then forgets the
+ * buffer without releasing it). */
 int aes128_external_setkey_enc(rijndael_ctx_aes128 *ctx, const uint8_t key[16]){
 	if(ctx->opaque == NULL){
 		/* Allocate the key */
 		ctx->opaque = (void*)mqom_malloc(16 * sizeof(uint8_t));
+		if(ctx->opaque == NULL){
+			/* Allocation failure: report it, the callers fail closed */
+			return -1;
+		}
 	}
 	memcpy(ctx->opaque, key, 16);
         return 0;
@@ -136,22 +144,36 @@ int aes128_external_enc_x8(const rijndael_ctx_aes128 *ctx1, const rijndael_ctx_a
 }
 
 void enc_clean_ctx(enc_ctx *ctx){
+	if(ctx == NULL){
+		return;
+	}
 	if(ctx->opaque != NULL){
+		/* The key is derived from secret seeds: erase it before releasing it */
+		mqom_cleanse(ctx->opaque, 16 * sizeof(uint8_t));
 		mqom_free(ctx->opaque, 16 * sizeof(uint8_t));
 	}
 	ctx->opaque = NULL;
 }
 void enc_clean_ctx_x2(enc_ctx_x2 *ctx){
+	if(ctx == NULL){
+		return;
+	}
 	enc_clean_ctx(&ctx->ctx[0]);
 	enc_clean_ctx(&ctx->ctx[1]);
 }
 void enc_clean_ctx_x4(enc_ctx_x4 *ctx){
+	if(ctx == NULL){
+		return;
+	}
 	enc_clean_ctx(&ctx->ctx[0]);
 	enc_clean_ctx(&ctx->ctx[1]);
 	enc_clean_ctx(&ctx->ctx[2]);
 	enc_clean_ctx(&ctx->ctx[3]);
 }
 void enc_clean_ctx_x8(enc_ctx_x8 *ctx){
+	if(ctx == NULL){
+		return;
+	}
 	enc_clean_ctx(&ctx->ctx[0]);
 	enc_clean_ctx(&ctx->ctx[1]);
 	enc_clean_ctx(&ctx->ctx[2]);
@@ -185,16 +207,25 @@ void enc_uninit_ctx(enc_ctx *ctx){
 	}
 }
 void enc_uninit_ctx_x2(enc_ctx_x2 *ctx){
+	if(ctx == NULL){
+		return;
+	}
 	enc_uninit_ctx(&ctx->ctx[0]);
 	enc_uninit_ctx(&ctx->ctx[1]);
 }
 void enc_uninit_ctx_x4(enc_ctx_x4 *ctx){
+	if(ctx == NULL){
+		return;
+	}
 	enc_uninit_ctx(&ctx->ctx[0]);
 	enc_uninit_ctx(&ctx->ctx[1]);
 	enc_uninit_ctx(&ctx->ctx[2]);
 	enc_uninit_ctx(&ctx->ctx[3]);
 }
 void enc_uninit_ctx_x8(enc_ctx_x8 *ctx){
+	if(ctx == NULL){
+		return;
+	}
 	enc_uninit_ctx(&ctx->ctx[0]);
 	enc_uninit_ctx(&ctx->ctx[1]);
 	enc_uninit_ctx(&ctx->ctx[2]);
