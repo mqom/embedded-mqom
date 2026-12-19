@@ -1,0 +1,16 @@
+# MQOM sources fetched by "make fetch_mqom_git" (MQOM3_FOLDER in Makefile)
+/mqom-v3/
+
+# Build outputs: objects and dependency files, the GCC -fstack-usage and
+# -fdump-ipa-cgraph files of MCU_CFLAGS, and the firmware images
+*.o
+*.d
+*.su
+*.cgraph
+/embedded_CM4/main.elf
+/embedded_CM4/main.bin
+/embedded_CM4/main.list
+/embedded_CM4/main.map
+
+# Python bytecode (tools/)
+__pycache__/
